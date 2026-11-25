@@ -144,7 +144,9 @@ class TestIfExistsTableConfig:
 
     def test_if_exists_independent_of_write_key(self):
         table = _make_table(
-            write_strategy='upsert', write_key=['id'], if_exists='append',
+            write_strategy='upsert',
+            write_key=['id'],
+            if_exists='append',
         )
         assert table.if_exists == 'append'
         assert table.write_key == ['id']
