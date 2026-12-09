@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.35.1] - 2026-12-09
+
+### Fixed
+- Plugin discovery keyed the cache by entry-point name only, so a variant whose
+  name differs from the entry point (postgres: entry point `postgresql`, variant
+  `postgres`) could not be resolved in a process that had not imported the
+  plugin yet — e.g. the Spark-free probe, which runs before any session or jar
+  collection. `BaseExtractor._registry` / `BaseLoader._registry` are merged
+  after discovery, so the variant always resolves.
+- A plugin whose import fails is now logged once per process instead of being
+  silently skipped, which turned every such failure into "No extractor found".
+
 ## [0.35.0] - 2026-12-09
 
 ### Added
