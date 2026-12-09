@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.35.0] - 2026-12-09
+
+### Added
+- `JdbcExtractor.probe_sql(table, last_point)`: the `SELECT 1 … LIMIT 1` form
+  of the incremental bounds predicate, so a caller can answer "are there
+  unseen rows?" with a plain DB-API connection instead of starting Spark.
+  It returns `None` when the question does not apply (full replication, no
+  watermark, static filter bounds, inclusive bound).
+- `api.resolve_table_settings()` is public: it applies the pipeline/settings
+  fallbacks to a table config.
+
+### Changed
+- The bounds `FROM` source and `WHERE` clause are built by
+  `_bounds_base_source()` / `_bounds_where()`, shared by the extractor and the
+  probe so the two predicates cannot drift.
+
 ## [0.34.0] - 2026-12-09
 
 ### Added

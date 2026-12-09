@@ -39,7 +39,7 @@ def _filter_tables_by_tags(
     return [t for t in tables if tag_set & set(t.tags)]
 
 
-def _resolve_table_settings(
+def resolve_table_settings(
     table: TableConfig, pipeline: PipelineConfig, settings: SettingsConfig
 ) -> TableConfig:
     """Apply pipeline/settings fallbacks to a table before it is extracted."""
@@ -283,7 +283,7 @@ def run(
                     config_dir = str(Path(config).parent)
                 transform_fn = load_transform_fn(tbl.transform, base_dir=config_dir)
 
-            tbl_with_pass = _resolve_table_settings(tbl, pipe, cfg.settings)
+            tbl_with_pass = resolve_table_settings(tbl, pipe, cfg.settings)
 
             # Resolve column_name_case: table-level override > settings default
             loader.column_name_case = tbl.column_name_case or cfg.settings.column_name_case
@@ -331,7 +331,7 @@ def extract(
                 extractor = extractor_cls(connection=source_conn)
                 last_point = backend.get_last_point(pipe.name, tbl.target_name)
                 return extractor.extract(
-                    _resolve_table_settings(tbl, pipe, cfg.settings),
+                    resolve_table_settings(tbl, pipe, cfg.settings),
                     spark,
                     last_point=last_point,
                 )

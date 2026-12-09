@@ -7,7 +7,13 @@ from zoneinfo import ZoneInfo
 
 from .base import BaseExtractor
 from ..exceptions import ConfigError
-from ..models import ConnectionConfig, ExtractResult, LastPointBound, TableConfig
+from ..models import (
+    ConnectionConfig,
+    ExtractResult,
+    LastPointBound,
+    ReplicationMethod,
+    TableConfig,
+)
 from ..utils import get_logger
 
 logger = get_logger(__name__)
@@ -237,6 +243,81 @@ class JdbcExtractor(BaseExtractor):
             return None
         return any(str(row[1]).lower() in _TZ_AWARE_DATA_TYPES for row in rows)
 
+    def _bounds_base_source(self, table: TableConfig, custom_query: Optional[str]) -> str:
+        """FROM source of the bounds query (custom queries are unwrapped)."""
+        if custom_query:
+            bounds_cq = custom_query.replace('{query_filter}', ' WHERE 1=1 ')
+            return f'({self._unwrap_subquery(bounds_cq)}) _bounds_src'
+        return table.name
+
+    def _bounds_where(self, table: TableConfig, last_point: Optional[str]) -> str:
+        """WHERE clause of the bounds query ('' when the whole source is scanned).
+
+        Shared by the extraction and by :meth:`probe_sql` so the cheap probe
+        can never drift from the real watermark predicate.
+        """
+        columns = table.iterate_columns
+        iterate_column_type = table.iterate_column_type
+
+        if table.filter_lower_bound is not None or table.filter_upper_bound is not None:
+
+            def _static_cond(col):
+                parts = []
+                if table.filter_lower_bound is not None:
+                    if iterate_column_type == 'int':
+                        parts.append(f'{col} >= {table.filter_lower_bound}')
+                    else:
+                        parts.append(f"{col} >= '{table.filter_lower_bound}'")
+                if table.filter_upper_bound is not None:
+                    if iterate_column_type == 'int':
+                        parts.append(f'{col} < {table.filter_upper_bound}')
+                    else:
+                        parts.append(f"{col} < '{table.filter_upper_bound}'")
+                return ' AND '.join(parts)
+
+            return self._build_or_where(columns, _static_cond)
+
+        if last_point:
+            if iterate_column_type == 'int':
+                lp_val = last_point
+            else:
+                lp_val = f"'{last_point}'"
+
+            # 'exclusive' (>) matches only unseen rows, so an unchanged table
+            # yields no bounds row and exits below without reading any data.
+            # 'inclusive' (>=) keeps the historical behaviour: the watermark
+            # rows match again, so they are re-read and re-written every run.
+            op = '>' if table.last_point_bound == LastPointBound.EXCLUSIVE else '>='
+
+            def _lp_cond(col):
+                return f'{col} {op} {lp_val}'
+
+            return self._build_or_where(columns, _lp_cond)
+
+        return ''
+
+    def probe_sql(self, table: TableConfig, last_point: Optional[str]) -> Optional[str]:
+        """``SELECT 1 … LIMIT 1`` that answers "are there unseen rows?".
+
+        Runs without Spark (the caller supplies its own DB-API connection), so
+        a step can skip an unchanged table before paying for a JVM. Returns
+        None when the question does not apply: full replication, no watermark,
+        a static filter window, or an inclusive bound (which always matches the
+        already-loaded watermark rows).
+        """
+        if table.replication_method != ReplicationMethod.INCREMENTAL:
+            return None
+        if not table.iterate_column or not last_point:
+            return None
+        if table.filter_lower_bound is not None or table.filter_upper_bound is not None:
+            return None
+        if table.last_point_bound != LastPointBound.EXCLUSIVE:
+            return None
+
+        base_source = self._bounds_base_source(table, self._resolve_custom_query(table))
+        where_clause = self._bounds_where(table, last_point)
+        return f'SELECT 1 FROM {base_source} WHERE {where_clause} LIMIT 1'
+
     def _extract_incremental(
         self, table: TableConfig, spark, last_point: Optional[str]
     ) -> ExtractResult:
@@ -284,57 +365,16 @@ class JdbcExtractor(BaseExtractor):
             table.partitions_lower_bound is not None and table.partitions_upper_bound is not None
         )
 
-        if custom_query:
-            bounds_cq = custom_query.replace('{query_filter}', ' WHERE 1=1 ')
-            bounds_base_source = f'({self._unwrap_subquery(bounds_cq)}) _bounds_src'
-        else:
-            bounds_base_source = name
+        bounds_base_source = self._bounds_base_source(table, custom_query)
+        where_clause = self._bounds_where(table, last_point)
 
-        if has_static_bounds:
-
-            def _static_cond(col):
-                parts = []
-                if table.filter_lower_bound is not None:
-                    if iterate_column_type == 'int':
-                        parts.append(f'{col} >= {table.filter_lower_bound}')
-                    else:
-                        parts.append(f"{col} >= '{table.filter_lower_bound}'")
-                if table.filter_upper_bound is not None:
-                    if iterate_column_type == 'int':
-                        parts.append(f'{col} < {table.filter_upper_bound}')
-                    else:
-                        parts.append(f"{col} < '{table.filter_upper_bound}'")
-                return ' AND '.join(parts)
-
-            where_clause = self._build_or_where(columns, _static_cond)
-            bounds_query = (
-                f'(SELECT {min_select}, {max_select} '
-                f'FROM {bounds_base_source} WHERE {where_clause}) q'
-            )
-            write_mode = 'append'
-        elif last_point:
-            if iterate_column_type == 'int':
-                lp_val = last_point
-            else:
-                lp_val = f"'{last_point}'"
-
-            # 'exclusive' (>) matches only unseen rows, so an unchanged table
-            # yields no bounds row and exits below without reading any data.
-            # 'inclusive' (>=) keeps the historical behaviour: the watermark
-            # rows match again, so they are re-read and re-written every run.
-            op = '>' if table.last_point_bound == LastPointBound.EXCLUSIVE else '>='
-
-            def _lp_cond(col):
-                return f'{col} {op} {lp_val}'
-
-            where_clause = self._build_or_where(columns, _lp_cond)
+        if has_static_bounds or last_point:
             bounds_query = (
                 f'(SELECT {min_select}, {max_select} '
                 f'FROM {bounds_base_source} WHERE {where_clause}) q'
             )
             write_mode = 'append'
         else:
-            where_clause = ''
             bounds_query = f'(SELECT {min_select}, {max_select} FROM {bounds_base_source}) q'
             write_mode = 'overwrite'
 
