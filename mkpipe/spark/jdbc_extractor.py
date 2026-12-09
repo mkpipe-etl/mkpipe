@@ -7,7 +7,7 @@ from zoneinfo import ZoneInfo
 
 from .base import BaseExtractor
 from ..exceptions import ConfigError
-from ..models import ConnectionConfig, ExtractResult, TableConfig
+from ..models import ConnectionConfig, ExtractResult, LastPointBound, TableConfig
 from ..utils import get_logger
 
 logger = get_logger(__name__)
@@ -318,8 +318,14 @@ class JdbcExtractor(BaseExtractor):
             else:
                 lp_val = f"'{last_point}'"
 
+            # 'exclusive' (>) matches only unseen rows, so an unchanged table
+            # yields no bounds row and exits below without reading any data.
+            # 'inclusive' (>=) keeps the historical behaviour: the watermark
+            # rows match again, so they are re-read and re-written every run.
+            op = '>' if table.last_point_bound == LastPointBound.EXCLUSIVE else '>='
+
             def _lp_cond(col):
-                return f'{col} >= {lp_val}'
+                return f'{col} {op} {lp_val}'
 
             where_clause = self._build_or_where(columns, _lp_cond)
             bounds_query = (

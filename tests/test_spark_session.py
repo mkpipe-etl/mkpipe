@@ -11,7 +11,7 @@ from mkpipe.plugins.jars import (
     comet_package,
     spark_artifact_suffix,
 )
-from mkpipe.spark.session import COMET_CONFS, _merge_comet_config
+from mkpipe.spark.session import COMET_CONFS, STATIC_CONFS, _merge_comet_config
 
 
 def test_spark_artifact_suffix():
@@ -126,3 +126,9 @@ def test_spark_config_comet_flag_defaults_to_false():
     cfg = SparkConfig(comet=True)
 
     assert cfg.comet is True
+
+
+def test_static_confs_disable_spark_ui():
+    # Several per-table steps start together; the UI server only costs startup
+    # time and its port scan collides. extra_config can still re-enable it.
+    assert STATIC_CONFS['spark.ui.enabled'] == 'false'

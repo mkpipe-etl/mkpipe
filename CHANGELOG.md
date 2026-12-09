@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.34.0] - 2026-12-09
+
+### Added
+- `settings.iterate_column_tz` / `table.iterate_column_tz`: set the watermark
+  timezone mode once instead of letting every datetime table run an
+  `information_schema` probe (one extra Spark JDBC job per table).
+- `settings.last_point_bound` / `table.last_point_bound`
+  (`inclusive` (default) | `exclusive`): `exclusive` compares
+  `> last_point`, so an unchanged table yields no bounds row and exits without
+  reading or writing any data.
+
+### Changed
+- Spark sessions disable the UI (`spark.ui.enabled=false`): a per-table step
+  lives for seconds, and the 4040/4041 port scan collides when several steps
+  start at once. Override with `settings.spark.extra_config`.
+
 ## [Unreleased]
 
 ### Added

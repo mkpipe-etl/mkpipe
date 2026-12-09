@@ -19,6 +19,20 @@ COMET_CONFS = {
     'spark.kryo.registrator': 'org.apache.comet.CometKryoRegistrator',
 }
 
+# Session defaults that never depend on the config. ``extra_config`` is applied
+# after these, so any of them can be overridden per environment.
+STATIC_CONFS = {
+    'spark.network.timeout': '600s',
+    'spark.sql.parquet.datetimeRebaseModeInRead': 'CORRECTED',
+    'spark.sql.parquet.datetimeRebaseModeInWrite': 'CORRECTED',
+    'spark.serializer': 'org.apache.spark.serializer.KryoSerializer',
+    'spark.kryoserializer.buffer.max': '1g',
+    # A per-table step lives for seconds, so the UI server only costs startup
+    # time; its port scan (4040, 4041, ...) also collides when several steps
+    # start at once. Set 'spark.ui.enabled': 'true' in extra_config to re-enable.
+    'spark.ui.enabled': 'false',
+}
+
 
 def _get_container_memory_limit():
     for path in (
@@ -177,11 +191,9 @@ def create_spark_session(
     if packages:
         conf.set('spark.jars.packages', packages)
 
-    conf.set('spark.network.timeout', '600s')
-    conf.set('spark.sql.parquet.datetimeRebaseModeInRead', 'CORRECTED')
-    conf.set('spark.sql.parquet.datetimeRebaseModeInWrite', 'CORRECTED')
-    conf.set('spark.serializer', 'org.apache.spark.serializer.KryoSerializer')
-    conf.set('spark.kryoserializer.buffer.max', '1g')
+    for key, value in STATIC_CONFS.items():
+        conf.set(key, value)
+
     conf.set('spark.sql.session.timeZone', timezone)
     conf.set('spark.driver.extraJavaOptions', driver_java_options)
     conf.set('spark.executor.extraJavaOptions', executor_java_options)

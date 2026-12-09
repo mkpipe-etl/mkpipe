@@ -315,6 +315,49 @@ def test_detection_query_targets_information_schema(connection):
     assert "IN ('cdate', 'udate')" in detection_query
 
 
+def test_inclusive_last_point_is_the_default(connection):
+    extractor = RecordingExtractor(
+        connection, [_bounds_row(), _naive_tz_row(), [1, 900_000_000], None]
+    )
+
+    extractor.extract(_table(), spark=None, last_point='2026-07-28 01:38:06.816212')
+
+    assert "greatest(cdate,udate) >= '2026-07-28 01:38:06.816212'" in extractor.queries[0]
+
+
+def test_exclusive_last_point_uses_strict_bounds(connection):
+    extractor = RecordingExtractor(
+        connection, [_bounds_row(), _naive_tz_row(), [1, 900_000_000], None]
+    )
+
+    result = extractor.extract(
+        _table(last_point_bound='exclusive'),
+        spark=None,
+        last_point='2026-07-28 01:38:06.816212',
+    )
+
+    bounds_query = extractor.queries[0]
+    assert "greatest(cdate,udate) > '2026-07-28 01:38:06.816212'" in bounds_query
+    assert '>=' not in bounds_query
+    # The data range still starts at the first unseen row.
+    assert "greatest(cdate,udate) >= '2026-07-28 01:38:06.000000'" in extractor.queries[-1]
+    assert result.write_mode == 'append'
+
+
+def test_exclusive_last_point_exits_without_data_read(connection):
+    extractor = RecordingExtractor(connection, [None])
+
+    result = extractor.extract(
+        _table(last_point_bound='exclusive'),
+        spark=None,
+        last_point='2026-07-28 01:38:06.816212',
+    )
+
+    assert result.df is None
+    assert result.write_mode == 'append'
+    assert len(extractor.queries) == 1
+
+
 def test_int_iterate_column_skips_tz_detection(connection):
     extractor = RecordingExtractor(connection, [[5, 900], None])
 

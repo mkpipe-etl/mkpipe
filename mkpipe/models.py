@@ -26,6 +26,28 @@ class WriteStrategy(str, Enum):
     MERGE = 'merge'
 
 
+class LastPointBound(str, Enum):
+    """How ``last_point`` is compared in the incremental bounds query.
+
+    ``inclusive`` (default) keeps the historical ``>= last_point`` predicate:
+    the watermark rows match every run, so an unchanged table still reads and
+    writes them again (late-arriving rows with the same timestamp are caught,
+    duplicates must be handled by the write strategy).
+
+    ``exclusive`` uses ``> last_point``: only unseen rows match, so an
+    unchanged table returns no bounds and the run exits without a data read.
+    Rows that arrive later with the watermark's exact timestamp are missed.
+    """
+
+    INCLUSIVE = 'inclusive'
+    EXCLUSIVE = 'exclusive'
+
+
+def _check_iterate_column_tz(value: Optional[str]) -> None:
+    if value is not None and value not in ('auto', 'aware', 'naive'):
+        raise ValueError(f"iterate_column_tz must be 'auto', 'aware' or 'naive', got '{value}'")
+
+
 class TableConfig(BaseModel):
     name: str
     target_name: str
@@ -33,6 +55,7 @@ class TableConfig(BaseModel):
     iterate_column: Optional[Union[str, List[str]]] = None
     iterate_column_type: Optional[str] = None
     iterate_column_tz: Optional[str] = None
+    last_point_bound: Optional[LastPointBound] = None
     partitions_column: Optional[str] = None
     partitions_column_type: Optional[str] = None
     partitions_count: int = 10
@@ -85,15 +108,7 @@ class TableConfig(BaseModel):
         if self.write_strategy in (WriteStrategy.UPSERT, WriteStrategy.MERGE):
             if not self.write_key:
                 raise ValueError(f"write_strategy '{self.write_strategy.value}' requires write_key")
-        if self.iterate_column_tz is not None and self.iterate_column_tz not in (
-            'auto',
-            'aware',
-            'naive',
-        ):
-            raise ValueError(
-                f"iterate_column_tz must be 'auto', 'aware' or 'naive', "
-                f"got '{self.iterate_column_tz}'"
-            )
+        _check_iterate_column_tz(self.iterate_column_tz)
         return self
 
 
@@ -150,8 +165,16 @@ class SettingsConfig(BaseModel):
     column_name_case: str = 'as_is'
     ignore_extra_source_columns: bool = False
     if_exists: str = 'replace'
+    # Fallbacks for tables that do not set the field themselves.
+    iterate_column_tz: Optional[str] = None
+    last_point_bound: LastPointBound = LastPointBound.INCLUSIVE
     backend: BackendConfig = Field(default_factory=BackendConfig)
     spark: SparkConfig = Field(default_factory=SparkConfig)
+
+    @model_validator(mode='after')
+    def _validate_iterate_column_tz(self) -> 'SettingsConfig':
+        _check_iterate_column_tz(self.iterate_column_tz)
+        return self
 
 
 class PipelineConfig(BaseModel):

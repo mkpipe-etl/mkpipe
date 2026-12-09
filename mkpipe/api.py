@@ -39,6 +39,21 @@ def _filter_tables_by_tags(
     return [t for t in tables if tag_set & set(t.tags)]
 
 
+def _resolve_table_settings(
+    table: TableConfig, pipeline: PipelineConfig, settings: SettingsConfig
+) -> TableConfig:
+    """Apply pipeline/settings fallbacks to a table before it is extracted."""
+    updates = {
+        'pass_on_error': table.pass_on_error or pipeline.pass_on_error,
+        'ignore_extra_source_columns': _ignore_extra_source_columns(table, pipeline, settings),
+    }
+    if table.iterate_column_tz is None and settings.iterate_column_tz is not None:
+        updates['iterate_column_tz'] = settings.iterate_column_tz
+    if table.last_point_bound is None:
+        updates['last_point_bound'] = settings.last_point_bound
+    return table.model_copy(update=updates)
+
+
 def _ensure_spark(spark, cfg: MkpipeConfig):
     if spark is not None:
         return spark
@@ -268,14 +283,7 @@ def run(
                     config_dir = str(Path(config).parent)
                 transform_fn = load_transform_fn(tbl.transform, base_dir=config_dir)
 
-            tbl_with_pass = tbl.model_copy(
-                update={
-                    'pass_on_error': tbl.pass_on_error or pipe.pass_on_error,
-                    'ignore_extra_source_columns': _ignore_extra_source_columns(
-                        tbl, pipe, cfg.settings
-                    ),
-                }
-            )
+            tbl_with_pass = _resolve_table_settings(tbl, pipe, cfg.settings)
 
             # Resolve column_name_case: table-level override > settings default
             loader.column_name_case = tbl.column_name_case or cfg.settings.column_name_case
@@ -322,7 +330,11 @@ def extract(
                 extractor_cls = get_extractor(source_conn.variant)
                 extractor = extractor_cls(connection=source_conn)
                 last_point = backend.get_last_point(pipe.name, tbl.target_name)
-                return extractor.extract(tbl, spark, last_point=last_point)
+                return extractor.extract(
+                    _resolve_table_settings(tbl, pipe, cfg.settings),
+                    spark,
+                    last_point=last_point,
+                )
 
     raise ConfigError(f"Table '{table}' not found in any pipeline")
 

@@ -41,9 +41,30 @@ def test_settings_defaults_when_block_missing(write_config):
     assert cfg.settings.column_name_case == 'as_is'
     assert cfg.settings.if_exists == 'replace'
     assert cfg.settings.ignore_extra_source_columns is False
+    assert cfg.settings.iterate_column_tz is None
+    assert cfg.settings.last_point_bound == 'inclusive'
     assert TableConfig(name='src', target_name='dst').ignore_extra_source_columns is None
+    assert TableConfig(name='src', target_name='dst').last_point_bound is None
     assert cfg.settings.backend.variant == 'sqlite'
     assert cfg.settings.spark.master is None
+
+
+def test_settings_incremental_fallbacks_are_read_from_yaml(write_config):
+    path = write_config(
+        {'settings': {'iterate_column_tz': 'naive', 'last_point_bound': 'exclusive'}}
+    )
+
+    cfg = load_config(path)
+
+    assert cfg.settings.iterate_column_tz == 'naive'
+    assert cfg.settings.last_point_bound == 'exclusive'
+
+
+def test_settings_invalid_iterate_column_tz_raises(write_config):
+    path = write_config({'settings': {'iterate_column_tz': 'local'}})
+
+    with pytest.raises(ValueError, match="iterate_column_tz must be 'auto', 'aware' or 'naive'"):
+        load_config(path)
 
 
 def test_settings_partial_override_keeps_other_defaults(write_config):
