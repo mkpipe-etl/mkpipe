@@ -171,15 +171,39 @@ class JdbcExtractor(BaseExtractor):
         parts = [f'({condition_builder(col)})' for col in columns]
         return ' OR '.join(parts)
 
-    def _detect_iterate_columns_tz_aware(
-        self, table: TableConfig, spark, jdbc_url: str
-    ) -> Optional[bool]:
-        """Resolve whether the iterate columns are timezone-aware.
+    def _tz_schema_clause(self, table: TableConfig) -> str:
+        """WHERE fragment selecting the table in ``information_schema.columns``.
 
-        Returns True/False when the columns resolve against
-        information_schema, and None when detection is not possible
-        (unknown table, unresolvable expression columns, or a source
-        without information_schema support).
+        Postgres-compatible sources support ``current_schemas(false)``;
+        MySQL/MariaDB/SQL Server override this with ``DATABASE()`` /
+        ``SCHEMA_NAME()``.
+        """
+        name = table.name.strip()
+        if '.' in name:
+            schema_part, _, table_part = name.rpartition('.')
+            return f'table_schema = {self._quote_literal(schema_part)} AND table_name = {self._quote_literal(table_part)}'
+        return f'table_schema = ANY (current_schemas(false)) AND table_name = {self._quote_literal(name)}'
+
+    def _tz_type_aware(self, data_type: str) -> bool:
+        """Whether a catalog ``data_type`` value stores a tz-aware instant."""
+        return is_tz_aware_type(data_type)
+
+    @staticmethod
+    def _quote_literal(value: str) -> str:
+        return "'" + value.replace("'", "''") + "'"
+
+    def _detect_columns_tz_aware(
+        self,
+        table: TableConfig,
+        spark,
+        jdbc_url: str,
+        schema_clause: str,
+        type_check=None,
+    ) -> Optional[bool]:
+        """Resolve iterate-column types against ``information_schema.columns``.
+
+        Shared by :meth:`detect_tz_aware` and by dialects that override the
+        schema clause or the type mapping.
         """
         candidates = {
             ident
@@ -190,18 +214,9 @@ class JdbcExtractor(BaseExtractor):
         if not candidates:
             return None
 
-        def _q(value: str) -> str:
-            return "'" + value.replace("'", "''") + "'"
-
-        name = table.name.strip()
-        if '.' in name:
-            schema_part, _, table_part = name.rpartition('.')
-            schema_clause = f'table_schema = {_q(schema_part)} AND table_name = {_q(table_part)}'
-        else:
-            schema_clause = (
-                f'table_schema = ANY (current_schemas(false)) AND table_name = {_q(name)}'
-            )
-        column_list = ', '.join(_q(c) for c in sorted(candidates))
+        column_list = ', '.join(
+            self._quote_literal(c) for c in sorted(candidates)
+        )
         query = (
             f'(SELECT column_name, data_type FROM information_schema.columns '
             f'WHERE {schema_clause} AND column_name IN ({column_list})) q'
@@ -219,7 +234,25 @@ class JdbcExtractor(BaseExtractor):
             return None
         if not rows:
             return None
-        return any(is_tz_aware_type(row[1]) for row in rows)
+        check = type_check or self._tz_type_aware
+        return any(check(row[1]) for row in rows)
+
+    def _detect_iterate_columns_tz_aware(
+        self, table: TableConfig, spark, jdbc_url: str
+    ) -> Optional[bool]:
+        """Resolve whether the iterate columns are timezone-aware.
+
+        Returns True/False when the columns resolve against
+        information_schema, and None when detection is not possible
+        (unknown table, unresolvable expression columns, or a source
+        without information_schema support).
+        """
+        return self._detect_columns_tz_aware(
+            table,
+            spark,
+            jdbc_url,
+            schema_clause=self._tz_schema_clause(table),
+        )
 
     def detect_tz_aware(self, table: TableConfig, spark) -> Optional[bool]:
         """JDBC default: resolve the column type via ``information_schema``.

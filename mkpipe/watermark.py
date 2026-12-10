@@ -43,8 +43,12 @@ TZ_AWARE_DATA_TYPES = frozenset(
     }
 )
 
-# Matches a trailing explicit UTC offset ('+00', '-05:00', 'Z', ...).
-_OFFSET_RE = re.compile(r'(?:Z|[+-]\d{2}(?::?\d{2})?)$')
+# Matches a timestamp that ends with an explicit UTC offset ('+00',
+# '-05:00', 'Z', ...). The time component is required so a date-only value
+# such as '2025-12-31' is not mistaken for a '-31' offset.
+_OFFSET_RE = re.compile(
+    r'[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}(?::?\d{2})?)$'
+)
 
 _DATETIME_FORMAT = '%Y-%m-%d %H:%M:%S.%f'
 
