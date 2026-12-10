@@ -57,6 +57,7 @@ def _table(**overrides: Any) -> TableConfig:
         'replication_method': 'incremental',
         'iterate_column': ['cdate', 'udate'],
         'iterate_column_type': 'datetime',
+        'iterate_column_tz': 'naive',
         'partitions_column': 'cdate',
         'partitions_column_type': 'datetime',
         'last_point_bound': 'exclusive',
@@ -131,3 +132,16 @@ def test_probe_sql_is_none_without_iterate_column(extractor):
     table = _table(iterate_column=None)
 
     assert extractor.probe_sql(table, LAST_POINT) is None
+
+
+def test_probe_sql_is_none_for_naive_watermark_in_auto_mode(extractor):
+    """Without Spark the column type cannot be resolved; a naive watermark
+    on a possibly tz-aware column must not answer "no new rows"."""
+    assert extractor.probe_sql(_table(iterate_column_tz=None), LAST_POINT) is None
+
+
+def test_probe_sql_normalizes_is_not_needed_for_aware_watermark(extractor):
+    probe = extractor.probe_sql(_table(iterate_column_tz='aware'), LAST_POINT + '+00')
+
+    assert probe is not None
+    assert LAST_POINT + '+00' in probe

@@ -1,9 +1,8 @@
 import os
 import re
-from datetime import datetime, timedelta, timezone
+from datetime import datetime
 from urllib.parse import quote_plus
 from typing import Dict, Optional
-from zoneinfo import ZoneInfo
 
 from .base import BaseExtractor
 from ..exceptions import ConfigError
@@ -15,15 +14,20 @@ from ..models import (
     TableConfig,
 )
 from ..utils import get_logger
+from ..watermark import (
+    TZ_AWARE_DATA_TYPES,
+    epoch_to_datetime,
+    format_last_point,
+    has_utc_offset,
+    is_tz_aware_type,
+    normalize_last_point,
+    session_timezone,
+)
 
 logger = get_logger(__name__)
 
-# Column types that store true instants. Their watermarks must be stored and
-# compared with an explicit UTC offset: a naive literal such as
-# '2026-11-05 07:11:11.222000' is parsed by the source server in ITS session
-# timezone (e.g. US/Eastern), silently shifting the incremental boundary by
-# the UTC offset and skipping hours of rows.
-_TZ_AWARE_DATA_TYPES = {'timestamp with time zone', 'timestamp_tz', 'timestamp_ltz'}
+# Backwards-compatible alias: older tests and plugins import this name.
+_TZ_AWARE_DATA_TYPES = TZ_AWARE_DATA_TYPES
 
 # Words that may appear inside iterate_column expressions but are never columns.
 _SQL_RESERVED_WORDS = {
@@ -46,51 +50,25 @@ _SQL_RESERVED_WORDS = {
 }
 
 _IDENTIFIER_RE = re.compile(r'[A-Za-z_][A-Za-z0-9_]*')
-# Matches a trailing explicit UTC offset ('+00', '-05:00', 'Z', ...).
-_OFFSET_RE = re.compile(r'(?:Z|[+-]\d{2}(?::?\d{2})?)$')
 
 
 def _session_timezone(spark) -> str:
-    try:
-        return spark.conf.get('spark.sql.session.timeZone') or 'UTC'
-    except Exception:
-        return 'UTC'
+    return session_timezone(spark)
 
 
 def _epoch_to_datetime(epoch_us: int) -> datetime:
     """Convert Spark epoch microseconds to a UTC datetime."""
-    return datetime(1970, 1, 1, tzinfo=timezone.utc) + timedelta(microseconds=int(epoch_us))
+    return epoch_to_datetime(epoch_us)
 
 
 def _format_epoch_utc(epoch_us: int) -> str:
-    """Render epoch microseconds as a UTC wall string with an explicit '+00'.
-
-    The explicit '+00' suffix keeps the watermark immune to both the python
-    process timezone (pyspark renders collected timestamps in the *local*
-    zone, not the session zone) and the source server's session timezone
-    when the value is embedded in WHERE clauses.
-    """
-    return _epoch_to_datetime(epoch_us).strftime('%Y-%m-%d %H:%M:%S.%f') + '+00'
+    """Render epoch microseconds as a UTC wall string with an explicit '+00'."""
+    return format_last_point(epoch_us, tz_aware=True)
 
 
 def _format_epoch_wall(epoch_us: int, session_tz: str) -> str:
-    """Render epoch microseconds as a naive wall string in session_tz.
-
-    Naive source columns are interpreted by pgjdbc against the JVM timezone,
-    which mkpipe pins to settings.timezone (== spark session timezone), so
-    rendering the instant back in that zone recovers the original source
-    wall clock regardless of the python process timezone.
-    """
-    try:
-        zone = ZoneInfo(session_tz)
-    except Exception:
-        zone = timezone.utc
-    return (
-        _epoch_to_datetime(epoch_us)
-        .astimezone(zone)
-        .replace(tzinfo=None)
-        .strftime('%Y-%m-%d %H:%M:%S.%f')
-    )
+    """Render epoch microseconds as a naive wall string in session_tz."""
+    return format_last_point(epoch_us, tz_aware=False, session_tz=session_tz)
 
 
 class JdbcExtractor(BaseExtractor):
@@ -241,7 +219,17 @@ class JdbcExtractor(BaseExtractor):
             return None
         if not rows:
             return None
-        return any(str(row[1]).lower() in _TZ_AWARE_DATA_TYPES for row in rows)
+        return any(is_tz_aware_type(row[1]) for row in rows)
+
+    def detect_tz_aware(self, table: TableConfig, spark) -> Optional[bool]:
+        """JDBC default: resolve the column type via ``information_schema``.
+
+        Dialects whose catalog query differs (MySQL, SQL Server, Oracle, ...)
+        override this hook instead of re-implementing the whole extraction.
+        """
+        return self._detect_iterate_columns_tz_aware(
+            table, spark, self.build_jdbc_url()
+        )
 
     def _bounds_base_source(self, table: TableConfig, custom_query: Optional[str]) -> str:
         """FROM source of the bounds query (custom queries are unwrapped)."""
@@ -314,6 +302,15 @@ class JdbcExtractor(BaseExtractor):
         if table.last_point_bound != LastPointBound.EXCLUSIVE:
             return None
 
+        # The probe runs without Spark, so it cannot resolve the column type
+        # or the producer timezone. A naive watermark on a datetime column
+        # may be shifted by the source's session timezone; answering "no new
+        # rows" from it could skip a table. Run the real extraction instead.
+        if table.iterate_column_type == 'datetime':
+            tz_mode = (table.iterate_column_tz or 'auto').lower()
+            if tz_mode in ('auto', 'aware') and not has_utc_offset(last_point):
+                return None
+
         base_source = self._bounds_base_source(table, self._resolve_custom_query(table))
         where_clause = self._bounds_where(table, last_point)
         return f'SELECT 1 FROM {base_source} WHERE {where_clause} LIMIT 1'
@@ -345,6 +342,51 @@ class JdbcExtractor(BaseExtractor):
         p_alias = p_col_name if ' as ' in partitions_column_raw.lower() else None
         fetchsize = table.fetchsize
         jdbc_url = self.build_jdbc_url()
+        session_tz = _session_timezone(spark)
+
+        # Resolve the timezone mode and normalize the stored watermark before
+        # the bounds query: a legacy naive watermark on a tz-aware column
+        # would otherwise shift the boundary and make the bounds query return
+        # no rows (silently skipping the table).
+        tz_aware = False
+        if iterate_column_type == 'datetime':
+            tz_mode = (table.iterate_column_tz or 'auto').lower()
+            if tz_mode == 'aware':
+                tz_aware = True
+            elif tz_mode == 'naive':
+                tz_aware = False
+            else:
+                detected = self.detect_tz_aware(table, spark)
+                if detected is None:
+                    logger.warning(
+                        {
+                            'table': table.target_name,
+                            'status': 'tz_detection_unresolved',
+                            'hint': "set iterate_column_tz: 'aware' or 'naive' explicitly",
+                        }
+                    )
+                    detected = False
+                tz_aware = detected
+
+            if last_point and tz_aware:
+                normalized = normalize_last_point(
+                    last_point, tz_aware=True, session_tz=session_tz
+                )
+                if normalized != last_point:
+                    logger.warning(
+                        {
+                            'table': table.target_name,
+                            'status': 'legacy_naive_last_point',
+                            'last_point': last_point,
+                            'normalized_last_point': normalized,
+                            'hint': (
+                                'timezone-aware iterate column but the stored '
+                                'last_point had no UTC offset; it was normalized '
+                                'to UTC to avoid skipped rows'
+                            ),
+                        }
+                    )
+                last_point = normalized
 
         has_static_bounds = (
             table.filter_lower_bound is not None or table.filter_upper_bound is not None
@@ -391,48 +433,17 @@ class JdbcExtractor(BaseExtractor):
             return ExtractResult(df=None, write_mode=write_mode)
 
         min_val, max_val = row[0], row[1]
-        session_tz = _session_timezone(spark)
 
         if iterate_column_type == 'int':
             min_iterate = int(min_val)
             max_iterate = int(max_val)
         elif iterate_column_type == 'datetime':
-            tz_mode = (table.iterate_column_tz or 'auto').lower()
-            if tz_mode == 'aware':
-                tz_aware = True
-            elif tz_mode == 'naive':
-                tz_aware = False
-            else:
-                tz_aware = self._detect_iterate_columns_tz_aware(table, spark, jdbc_url)
-                if tz_aware is None:
-                    tz_aware = False
-                    logger.warning(
-                        {
-                            'table': table.target_name,
-                            'status': 'tz_detection_unresolved',
-                            'hint': "set iterate_column_tz: 'aware' or 'naive' explicitly",
-                        }
-                    )
-            if tz_aware:
-                min_iterate = _format_epoch_utc(min_val)
-                max_iterate = _format_epoch_utc(max_val)
-                if last_point and not _OFFSET_RE.search(last_point.strip()):
-                    logger.warning(
-                        {
-                            'table': table.target_name,
-                            'status': 'legacy_naive_last_point',
-                            'last_point': last_point,
-                            'hint': (
-                                'timezone-aware iterate column but the stored '
-                                'last_point has no UTC offset; it will be parsed '
-                                'in the source server session timezone. Reset it '
-                                "to '<max>+00' form to avoid skipped rows"
-                            ),
-                        }
-                    )
-            else:
-                min_iterate = _format_epoch_wall(min_val, session_tz)
-                max_iterate = _format_epoch_wall(max_val, session_tz)
+            min_iterate = format_last_point(
+                min_val, tz_aware=tz_aware, session_tz=session_tz
+            )
+            max_iterate = format_last_point(
+                max_val, tz_aware=tz_aware, session_tz=session_tz
+            )
         else:
             raise ConfigError(
                 f"Table '{name}': unsupported iterate_column_type '{iterate_column_type}'. "

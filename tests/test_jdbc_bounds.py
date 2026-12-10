@@ -104,12 +104,12 @@ def _table(**overrides: Any) -> TableConfig:
 
 def test_bounds_query_excludes_partition_aggregates(connection):
     extractor = RecordingExtractor(
-        connection, [_bounds_row(), _naive_tz_row(), [1, 900_000_000], None]
+        connection, [_naive_tz_row(), _bounds_row(), [1, 900_000_000], None]
     )
 
     extractor.extract(_table(), spark=None, last_point='2026-07-28 01:38:06.816212')
 
-    bounds_query = extractor.queries[0]
+    bounds_query = extractor.queries[1]
     assert 'min(greatest(cdate,udate))' in bounds_query
     assert 'max(greatest(cdate,udate))' in bounds_query
     assert 'acct_bill_id' not in bounds_query
@@ -117,7 +117,7 @@ def test_bounds_query_excludes_partition_aggregates(connection):
 
 def test_partition_bounds_query_is_unfiltered_by_default(connection):
     extractor = RecordingExtractor(
-        connection, [_bounds_row(), _naive_tz_row(), [1, 900_000_000], None]
+        connection, [_naive_tz_row(), _bounds_row(), [1, 900_000_000], None]
     )
 
     extractor.extract(_table(), spark=None, last_point='2026-07-28 01:38:06.816212')
@@ -131,7 +131,7 @@ def test_partition_bounds_query_is_unfiltered_by_default(connection):
 
 
 def test_partition_bounds_filtered_applies_where(connection):
-    extractor = RecordingExtractor(connection, [_bounds_row(), _naive_tz_row(), [10, 20], None])
+    extractor = RecordingExtractor(connection, [_naive_tz_row(), _bounds_row(), [10, 20], None])
 
     extractor.extract(
         _table(partitions_bounds_filtered=True),
@@ -146,7 +146,7 @@ def test_partition_bounds_filtered_applies_where(connection):
 def test_static_partition_bounds_skip_the_query(connection):
     extractor = RecordingExtractor(
         connection,
-        [_bounds_row(), _naive_tz_row(), None],
+        [_naive_tz_row(), _bounds_row(), None],
     )
 
     extractor.extract(
@@ -164,7 +164,7 @@ def test_static_partition_bounds_skip_the_query(connection):
 
 
 def test_alias_partition_column_injects_and_drops_column(connection):
-    extractor = RecordingExtractor(connection, [_bounds_row(), _naive_tz_row(), None])
+    extractor = RecordingExtractor(connection, [_naive_tz_row(), _bounds_row(), None])
 
     result = extractor.extract(
         _table(
@@ -185,7 +185,7 @@ def test_alias_partition_column_injects_and_drops_column(connection):
 
 
 def test_custom_query_is_wrapped_with_partition_alias(connection):
-    extractor = RecordingExtractor(connection, [_bounds_row(), _naive_tz_row(), None])
+    extractor = RecordingExtractor(connection, [_naive_tz_row(), _bounds_row(), None])
 
     result = extractor.extract(
         _table(
@@ -210,7 +210,7 @@ def test_custom_query_is_wrapped_with_partition_alias(connection):
 
 
 def test_custom_query_already_exposing_alias_is_not_rewrapped(connection):
-    extractor = RecordingExtractor(connection, [_bounds_row(), _naive_tz_row(), None])
+    extractor = RecordingExtractor(connection, [_naive_tz_row(), _bounds_row(), None])
 
     result = extractor.extract(
         _table(
@@ -243,28 +243,28 @@ def test_format_epoch_helpers_are_timezone_exact():
 
 
 def test_tz_aware_columns_use_utc_offset_watermark(connection):
-    extractor = RecordingExtractor(connection, [_bounds_row(), _aware_tz_row(), [1, 100], None])
+    extractor = RecordingExtractor(connection, [_aware_tz_row(), _bounds_row(), [1, 100], None])
 
     result = extractor.extract(_table(), spark=None, last_point='2026-07-28 01:38:06.816212+00')
 
     assert result.last_point_value == '2026-08-05 12:00:00.000000+00'
-    bounds_query = extractor.queries[0]
+    bounds_query = extractor.queries[1]
     assert "greatest(cdate,udate) >= '2026-07-28 01:38:06.816212+00'" in bounds_query
     data_query = extractor.queries[-1]
     assert "greatest(cdate,udate) >= '2026-07-28 01:38:06.000000+00'" in data_query
     assert "greatest(cdate,udate) <= '2026-08-05 12:00:00.000000+00'" in data_query
 
 
-def test_legacy_naive_last_point_embedded_in_bounds_query(connection):
-    extractor = RecordingExtractor(connection, [_bounds_row(), _aware_tz_row(), [1, 100], None])
+def test_legacy_naive_last_point_is_normalized_in_bounds_query(connection):
+    extractor = RecordingExtractor(connection, [_aware_tz_row(), _bounds_row(), [1, 100], None])
 
     result = extractor.extract(_table(), spark=None, last_point='2026-07-28 01:38:06.816212')
 
-    # Legacy naive last_point is embedded as-is in the bounds query (parsed
-    # server-side, hence the warning); the data query still re-ranges from
-    # the matched rows' own min/max with explicit offsets.
-    bounds_query = extractor.queries[0]
-    assert "greatest(cdate,udate) >= '2026-07-28 01:38:06.816212'" in bounds_query
+    # A legacy naive watermark on a tz-aware column is normalized to UTC with
+    # an explicit offset before it reaches the source query; embedding it
+    # as-is would let the source parse it in its own session timezone.
+    bounds_query = extractor.queries[1]
+    assert "greatest(cdate,udate) >= '2026-07-28 01:38:06.816212+00'" in bounds_query
     data_query = extractor.queries[-1]
     assert "greatest(cdate,udate) >= '2026-07-28 01:38:06.000000+00'" in data_query
     assert result.last_point_value == '2026-08-05 12:00:00.000000+00'
@@ -295,7 +295,7 @@ def test_iterate_column_tz_override_skips_detection(connection):
 
 
 def test_detection_unresolved_falls_back_to_naive(connection):
-    extractor = RecordingExtractor(connection, [_bounds_row(), None, None])
+    extractor = RecordingExtractor(connection, [None, _bounds_row(), None])
 
     result = extractor.extract(
         _table(partitions_count=0), spark=None, last_point='2026-07-28 01:38:06.816212'
@@ -305,11 +305,11 @@ def test_detection_unresolved_falls_back_to_naive(connection):
 
 
 def test_detection_query_targets_information_schema(connection):
-    extractor = RecordingExtractor(connection, [_bounds_row(), _aware_tz_row(), [1, 100], None])
+    extractor = RecordingExtractor(connection, [_aware_tz_row(), _bounds_row(), [1, 100], None])
 
     extractor.extract(_table(), spark=None, last_point='2026-07-28 01:38:06.816212+00')
 
-    detection_query = extractor.queries[1]
+    detection_query = extractor.queries[0]
     assert 'information_schema.columns' in detection_query
     assert 'current_schemas(false)' in detection_query
     assert "IN ('cdate', 'udate')" in detection_query
@@ -317,17 +317,17 @@ def test_detection_query_targets_information_schema(connection):
 
 def test_inclusive_last_point_is_the_default(connection):
     extractor = RecordingExtractor(
-        connection, [_bounds_row(), _naive_tz_row(), [1, 900_000_000], None]
+        connection, [_naive_tz_row(), _bounds_row(), [1, 900_000_000], None]
     )
 
     extractor.extract(_table(), spark=None, last_point='2026-07-28 01:38:06.816212')
 
-    assert "greatest(cdate,udate) >= '2026-07-28 01:38:06.816212'" in extractor.queries[0]
+    assert "greatest(cdate,udate) >= '2026-07-28 01:38:06.816212'" in extractor.queries[1]
 
 
 def test_exclusive_last_point_uses_strict_bounds(connection):
     extractor = RecordingExtractor(
-        connection, [_bounds_row(), _naive_tz_row(), [1, 900_000_000], None]
+        connection, [_naive_tz_row(), _bounds_row(), [1, 900_000_000], None]
     )
 
     result = extractor.extract(
@@ -336,7 +336,7 @@ def test_exclusive_last_point_uses_strict_bounds(connection):
         last_point='2026-07-28 01:38:06.816212',
     )
 
-    bounds_query = extractor.queries[0]
+    bounds_query = extractor.queries[1]
     assert "greatest(cdate,udate) > '2026-07-28 01:38:06.816212'" in bounds_query
     assert '>=' not in bounds_query
     # The data range still starts at the first unseen row.
@@ -348,7 +348,7 @@ def test_exclusive_last_point_exits_without_data_read(connection):
     extractor = RecordingExtractor(connection, [None])
 
     result = extractor.extract(
-        _table(last_point_bound='exclusive'),
+        _table(last_point_bound='exclusive', iterate_column_tz='naive'),
         spark=None,
         last_point='2026-07-28 01:38:06.816212',
     )
@@ -372,7 +372,7 @@ def test_int_iterate_column_skips_tz_detection(connection):
 
 
 def test_legacy_naive_last_point_on_aware_column_warns(connection, caplog):
-    extractor = RecordingExtractor(connection, [_bounds_row(), _aware_tz_row(), [1, 100], None])
+    extractor = RecordingExtractor(connection, [_aware_tz_row(), _bounds_row(), [1, 100], None])
 
     with caplog.at_level('WARNING', logger='mkpipe.spark.jdbc_extractor'):
         extractor.extract(_table(), spark=None, last_point='2026-07-28 01:38:06.816212')

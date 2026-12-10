@@ -1,8 +1,14 @@
 from abc import ABC, abstractmethod
-from typing import Dict, Optional, Type
+from typing import Any, Dict, Optional, Type
 
 from ..exceptions import PluginNotFoundError
 from ..models import ExtractResult, TableConfig
+from ..watermark import (
+    format_last_point,
+    normalize_last_point,
+    resolve_tz_aware,
+    session_timezone,
+)
 
 
 class BaseExtractor(ABC):
@@ -30,6 +36,39 @@ class BaseExtractor(ABC):
     @abstractmethod
     def extract(self, table: TableConfig, spark, last_point: Optional[str] = None) -> ExtractResult:
         pass
+
+    # ── Watermark helpers shared by every extractor ───────────────────
+    # Plugins should implement :meth:`detect_tz_aware` (when the source can
+    # answer it) and call the format/normalize helpers instead of building
+    # watermark strings with ``str(max(...))``.
+
+    def detect_tz_aware(self, table: TableConfig, spark) -> Optional[bool]:
+        """Whether the iterate column stores a timezone-aware instant.
+
+        Return ``True``/``False`` when the source can answer, ``None`` when
+        detection is not possible. The default cannot detect anything.
+        """
+        return None
+
+    def resolve_tz_aware(self, table: TableConfig, spark) -> bool:
+        return resolve_tz_aware(table, spark, self.detect_tz_aware)
+
+    def format_watermark(self, value: Any, table: TableConfig, spark) -> str:
+        return format_last_point(
+            value,
+            iterate_column_type=table.iterate_column_type or 'datetime',
+            tz_aware=self.resolve_tz_aware(table, spark),
+            session_tz=session_timezone(spark),
+        )
+
+    def normalize_watermark(
+        self, last_point: Optional[str], table: TableConfig, spark
+    ) -> Optional[str]:
+        return normalize_last_point(
+            last_point,
+            tz_aware=self.resolve_tz_aware(table, spark),
+            session_tz=session_timezone(spark),
+        )
 
 
 class BaseLoader(ABC):
