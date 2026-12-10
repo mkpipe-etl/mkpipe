@@ -123,3 +123,16 @@ def test_epoch_to_datetime_round_trip():
     value = datetime(2026, 12, 10, 7, 11, 53, 307576, tzinfo=timezone.utc)
 
     assert epoch_to_datetime(_epoch_us(value)) == value
+
+
+def test_default_watermark_literal_is_quoted():
+    from mkpipe.spark.base import BaseExtractor
+
+    class DummyExtractor(BaseExtractor):
+        def extract(self, table, spark, last_point=None):
+            raise NotImplementedError
+
+    assert (
+        DummyExtractor().watermark_literal('2026-01-01 00:00:00+00', None)
+        == "'2026-01-01 00:00:00+00'"
+    )

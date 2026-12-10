@@ -70,6 +70,17 @@ class BaseExtractor(ABC):
             session_tz=session_timezone(spark),
         )
 
+    def watermark_literal(self, value: str, table: TableConfig, spark=None) -> str:
+        """SQL literal for a watermark value (default: quoted string).
+
+        Dialects whose timestamp parser does not accept an explicit offset
+        (MySQL/MariaDB, ClickHouse) override this to wrap the canonical UTC
+        watermark in a dialect-specific cast. The column itself is never
+        wrapped, so index range scans keep working.
+        """
+        return f"'{value}'"
+
+
 
 class BaseLoader(ABC):
     _registry: Dict[str, Type['BaseLoader']] = {}

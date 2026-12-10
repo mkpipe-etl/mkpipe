@@ -302,7 +302,7 @@ class JdbcExtractor(BaseExtractor):
             if iterate_column_type == 'int':
                 lp_val = last_point
             else:
-                lp_val = f"'{last_point}'"
+                lp_val = self.watermark_literal(last_point, table)
 
             # 'exclusive' (>) matches only unseen rows, so an unchanged table
             # yields no bounds row and exits below without reading any data.
