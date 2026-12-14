@@ -188,6 +188,4 @@ def test_mongodb_utc_watermark_mode_is_validated_from_yaml(write_config, mode):
     else:
         parsed = load_config(path).pipelines[0].tables[0]
         assert parsed.mongodb_utc_watermark_mode is (mode is True)
-        assert ('mongodb_utc_watermark_mode' in parsed.model_fields_set) is (
-            mode is not None
-        )
+        assert ('mongodb_utc_watermark_mode' in parsed.model_fields_set) is (mode is not None)
