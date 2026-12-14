@@ -163,3 +163,31 @@ def test_missing_environment_raises(tmp_path: Path):
 
     with pytest.raises(ConfigError, match="Environment 'prod' not found"):
         load_config(path)
+
+
+@pytest.mark.parametrize('mode', [None, False, True, 'false'])
+def test_mongodb_utc_watermark_mode_is_validated_from_yaml(write_config, mode):
+    table = {'name': 'src', 'target_name': 'dst'}
+    if mode is not None:
+        table['mongodb_utc_watermark_mode'] = mode
+    path = write_config(
+        {
+            'pipelines': [
+                {
+                    'name': 'p1',
+                    'source': 'mongo',
+                    'destination': 'dwh',
+                    'tables': [table],
+                }
+            ]
+        }
+    )
+    if mode == 'false':
+        with pytest.raises(ValueError, match='mongodb_utc_watermark_mode'):
+            load_config(path)
+    else:
+        parsed = load_config(path).pipelines[0].tables[0]
+        assert parsed.mongodb_utc_watermark_mode is (mode is True)
+        assert ('mongodb_utc_watermark_mode' in parsed.model_fields_set) is (
+            mode is not None
+        )

@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Dict, List, Optional, Union
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, StrictBool, model_validator
 
 # ConnectionConfig/BackendConfig use a `schema` field; renaming it would break
 # plugins across separate packages, so we silence only this shadowing warning.
@@ -55,6 +55,7 @@ class TableConfig(BaseModel):
     iterate_column: Optional[Union[str, List[str]]] = None
     iterate_column_type: Optional[str] = None
     iterate_column_tz: Optional[str] = None
+    mongodb_utc_watermark_mode: StrictBool = False
     last_point_bound: Optional[LastPointBound] = None
     partitions_column: Optional[str] = None
     partitions_column_type: Optional[str] = None
